@@ -1,0 +1,482 @@
+#!/usr/bin/env nu
+
+# Branch review notes. State lives per branch in
+# <repo>/build/review/<branch>/: notes.jsonl (source of truth),
+# events.jsonl (append-only, for watchers; notes.jsonl gets rewritten),
+# viewed.json ({file: blob hash} of files marked viewed), pre-review.md
+# (the /pre-review report, verbatim), verdict.md (written by finish) and
+# published.json ({key: GitLab id} of what publish posted). Run inside the
+# repo.
+
+def repo-root [] { ^git rev-parse --show-toplevel | str trim }
+
+def branch-slug [] {
+  ^git rev-parse --abbrev-ref HEAD | str trim | str replace --all "/" "-"
+}
+
+def review-dir [] { (repo-root) | path join build review (branch-slug) }
+
+def notes-path [] { (review-dir) | path join notes.jsonl }
+
+# Todo notes are for the branch author only, so the watcher never sees them.
+def append-event [event: string, note: record] {
+  if ($note.kind? | default discuss) == todo { return }
+  mkdir (review-dir)
+  let line = ({ event: $event } | merge $note | to json --raw)
+  $"($line)\n" | save --append ((review-dir) | path join events.jsonl)
+}
+
+def find-note [notes: list, id: int] {
+  let matches = ($notes | where id == $id)
+  if ($matches | is-empty) {
+    error make { msg: $"unknown note id=($id)" }
+  }
+  $matches | first
+}
+
+def load-notes [] {
+  let path = (notes-path)
+  if not ($path | path exists) { return [] }
+  open --raw $path | lines | where {|line| $line != "" }
+  | each {|line| $line | from json }
+}
+
+def save-notes [notes: list] {
+  mkdir (review-dir)
+  let body = ($notes | each {|note| $note | to json --raw } | str join "\n")
+  $"($body)\n" | save --force (notes-path)
+}
+
+def ref-exists [ref: string] {
+  (do { ^git rev-parse --verify --quiet $ref } | complete).exit_code == 0
+}
+
+# master or main, local branch before origin/<name>; origin/HEAD only when
+# neither exists, as it can point anywhere (e.g. the branch a clone started
+# on).
+def default-branch [] {
+  let candidates = [master origin/master main origin/main]
+  let found = ($candidates | where {|ref| ref-exists $ref })
+  if ($found | is-not-empty) { return ($found | first) }
+  let remote_head = (
+    do { ^git symbolic-ref --short refs/remotes/origin/HEAD } | complete
+  )
+  if $remote_head.exit_code != 0 {
+    error make {
+      msg: "no base branch found, tried=master,main,origin/HEAD"
+    }
+  }
+  $remote_head.stdout | str trim
+}
+
+# Print the merge-base of HEAD with <branch>, default: master or main.
+def "main base" [branch?: string] {
+  let base = if $branch == null { default-branch } else { $branch }
+  ^git merge-base $base HEAD | str trim
+}
+
+# Print the directory holding this branch's review state.
+def "main dir" [] { review-dir }
+
+def whoami [] { ^whoami | str trim }
+
+# Append a note on lines start..end of file; prints its id.
+def "main add" [
+  file: string, start: int, end: int, note: string
+  --author: string  # default: whoami; "claude" for pre-review findings
+  --todo  # for the branch author, not discussed with Claude
+] {
+  let author = ($author | default (whoami))
+  let root = (repo-root)
+  let absolute = ($file | path expand)
+  let relative = ($absolute | path relative-to $root)
+  let code = (
+    open --raw $absolute | lines | skip ($start - 1)
+    | first ($end - $start + 1) | str join "\n"
+  )
+  let notes = (load-notes)
+  # Ids come from the event log so a removed note's id is never reused.
+  let events_path = ((review-dir) | path join events.jsonl)
+  let used = if ($events_path | path exists) {
+    open --raw $events_path | lines | where {|line| $line != "" }
+    | each {|line| ($line | from json).id }
+  } else { [] }
+  # Todo ids are not in the event log, so the notes count too.
+  let id = (($used | append ($notes | get --optional id)) | append 0
+    | math max) + 1
+  let kind = if $todo { "todo" } else { "discuss" }
+  let status = if $todo { "todo" } else { "open" }
+  let record = {
+    id: $id, author: $author, kind: $kind, file: $relative, start: $start,
+    end: $end, code: $code, note: $note, status: $status, outcome: null,
+    thread: []
+  }
+  save-notes ($notes | append $record)
+  append-event added $record
+  $id
+}
+
+# Print the notes as JSON.
+def "main list" [--open] {
+  let notes = (load-notes)
+  let selected = if $open {
+    $notes | where status == open
+  } else { $notes }
+  $selected | to json
+}
+
+# "won't fix: won't fix" and "fix:" carry nothing beyond the type.
+def normalize-outcome [outcome: string] {
+  let parsed = ($outcome | parse --regex '^(?<type>[^:]+):\s*(?<reason>.*)$')
+  if ($parsed | is-empty) { return ($outcome | str trim) }
+  let type = ($parsed.0.type | str trim)
+  let reason = ($parsed.0.reason | str trim)
+  if $reason == "" or $reason == $type { $type } else { $"($type): ($reason)" }
+}
+
+# Claude adds a note at every location of a finding. Notes of one finding
+# share its id ("[Low] A7: ...") or, without an id, the text after the
+# label. Your own notes are never grouped: same text can mean different
+# places to fix.
+def group-key [note: record] {
+  if ($note.author? | default "") != claude { return $"note-($note.id)" }
+  let text = ($note.note | str replace --regex '^\[[^\]]+\]\s*' "")
+  let finding = ($text | parse --regex '^(?<id>[A-Z]\d+)\b')
+  if ($finding | is-empty) { $text } else { $finding.0.id }
+}
+
+# Print the ids of the open notes in note <id>'s group, itself included.
+def "main group" [id: int] {
+  let notes = (load-notes)
+  let key = (group-key (find-note $notes $id))
+  $notes
+  | where {|note| $note.id == $id or (
+    $note.status == open and (group-key $note) == $key
+  ) }
+  | get id | to json
+}
+
+# Store a one-line outcome for note <id> and mark it resolved. --group also
+# resolves the other open notes of the same finding.
+def "main resolve" [id: int, outcome: string, --group] {
+  let notes = (load-notes)
+  let ids = if $group { main group $id | from json } else { [$id] }
+  let outcome = (normalize-outcome $outcome)
+  let resolved = (
+    $notes | where id in $ids
+    | each {|note| $note | merge { status: resolved, outcome: $outcome } }
+  )
+  if ($resolved | is-empty) { find-note $notes $id | ignore }
+  save-notes ($notes | each {|note|
+    $resolved | where id == $note.id | get --optional 0 | default $note
+  })
+  for note in $resolved { append-event resolved $note }
+}
+
+# Replace the text of note <id>; reopens it if it was resolved.
+def "main edit" [id: int, note: string] {
+  let notes = (load-notes)
+  let original = (find-note $notes $id)
+  let edited = if ($original.kind? | default discuss) == todo {
+    $original | merge { note: $note }
+  } else {
+    $original | merge { note: $note, status: open, outcome: null }
+  }
+  save-notes ($notes | each {|entry|
+    if $entry.id == $id { $edited } else { $entry }
+  })
+  append-event edited $edited
+}
+
+# Append a reply to note <id>'s thread. A reply that is not Claude's
+# reopens the note and reaches the watcher.
+def "main reply" [
+  id: int, text: string
+  --author: string
+  --suggest: string  # outcome offered when the reviewer resolves the note
+] {
+  let author = ($author | default (whoami))
+  let notes = (load-notes)
+  let note = (find-note $notes $id)
+  let thread = ($note.thread? | default [] | append {
+    author: $author, text: $text
+  })
+  let replied = if $author == claude {
+    let suggestion = if $suggest == null { null } else {
+      normalize-outcome $suggest
+    }
+    $note | merge { thread: $thread, suggestion: $suggestion }
+  } else {
+    $note | merge { thread: $thread, status: open, outcome: null }
+  }
+  save-notes ($notes | each {|entry|
+    if $entry.id == $id { $replied } else { $entry }
+  })
+  if $author != claude {
+    append-event replied ($replied | merge {
+      reply_author: $author, reply: $text
+    })
+  }
+}
+
+# Delete note <id>.
+def "main remove" [id: int] {
+  let notes = (load-notes)
+  let removed = (find-note $notes $id)
+  save-notes ($notes | where id != $id)
+  append-event removed $removed
+}
+
+# Outdated: the annotated lines no longer appear verbatim in the file.
+def is-outdated [note: record] {
+  let path = ((repo-root) | path join $note.file)
+  if not ($path | path exists) { return true }
+  let content = $"\n(open --raw $path)\n"
+  not ($content | str contains $"\n($note.code)\n")
+}
+
+def viewed-path [] { (review-dir) | path join viewed.json }
+
+def load-viewed [] {
+  if ((viewed-path) | path exists) { open (viewed-path) } else { {} }
+}
+
+def blob-hash [file: string] {
+  ^git hash-object ((repo-root) | path join $file) | str trim
+}
+
+# Toggle the viewed mark of <file>. The file's blob hash is stored, so the
+# mark lapses when the file changes, like GitHub's "Viewed".
+def "main view" [file: string] {
+  let relative = ($file | path expand | path relative-to (repo-root))
+  let viewed = (load-viewed)
+  let updated = if ($relative in $viewed) {
+    $viewed | reject $relative
+  } else {
+    $viewed | insert $relative (blob-hash $relative)
+  }
+  mkdir (review-dir)
+  $updated | to json | save --force (viewed-path)
+}
+
+# Print the files whose viewed mark still matches their content, as JSON.
+def "main viewed" [] {
+  load-viewed | transpose file hash
+  | where {|entry|
+    let path = ((repo-root) | path join $entry.file)
+    ($path | path exists) and (blob-hash $entry.file) == $entry.hash
+  }
+  | get --optional file | default [] | to json
+}
+
+def format-note [note: record] {
+  let outcome = if ($note.kind? | default discuss) == todo {
+    "_author todo_"
+  } else { $note.outcome | default "_unresolved_" }
+  let author = if ($note.author? | is-empty) { "" } else {
+    $" \(($note.author)\)"
+  }
+  let outdated = if (is-outdated $note) { " (outdated)" } else { "" }
+  let location = $"`($note.file):($note.start)-($note.end)`"
+  [
+    $"## ($note.id). ($location)($author)($outdated)"
+    ""
+    "```"
+    $note.code
+    "```"
+    ""
+    $"**Note:** ($note.note)"
+    ...($note.thread? | default [] | each {|reply|
+      $"\n> **($reply.author):** ($reply.text)"
+    })
+    ""
+    $"**Outcome:** ($outcome)"
+  ] | str join "\n"
+}
+
+# Write build/plans/review-<branch>-<date>.md; prints its path.
+def "main finish" [verdict: string] {
+  let pre_review_path = ((review-dir) | path join pre-review.md)
+  let pre_review = if ($pre_review_path | path exists) {
+    open --raw $pre_review_path
+  } else { "_no pre-review report_" }
+  let annotations = ((load-notes) | each {|note| format-note $note })
+  let date = (date now | format date "%Y-%m-%d")
+  let plans = ((repo-root) | path join build plans)
+  mkdir $plans
+  let output = ($plans | path join $"review-(branch-slug)-($date).md")
+  [
+    "# Verdict" "" $verdict ""
+    "# Annotations" "" ($annotations | str join "\n\n") ""
+    "# Pre-review" "" $pre_review
+  ] | str join "\n" | save --force $output
+  $verdict | save --force ((review-dir) | path join verdict.md)
+  $output
+}
+
+# 1-based start of the occurrence of code in lines closest to near, or null.
+def locate [lines: list<string>, code: list<string>, near: int] {
+  let count = ($code | length)
+  0..(($lines | length) - $count)
+  | where {|index| ($lines | skip $index | first $count) == $code }
+  | each {|index| $index + 1 }
+  | sort-by {|line| ($line - $near) | math abs }
+  | get --optional 0
+}
+
+# {new line: old line or null} for every line inside a hunk of the diff
+# start..head of file; GitLab accepts inline positions only there.
+def diff-lines [start: string, head: string, file: string] {
+  mut old_line = 0
+  mut new_line = 0
+  mut mapping = {}
+  # Lines before the first hunk are the file header, not content.
+  mut in_hunk = false
+  for line in (^git diff -U3 $start $head -- $file | lines) {
+    let hunk = ($line | parse --regex '^@@ -(\d+)(?:,\d+)? \+(\d+)')
+    if ($hunk | is-not-empty) {
+      $old_line = ($hunk.0.capture0 | into int)
+      $new_line = ($hunk.0.capture1 | into int)
+      $in_hunk = true
+    } else if not $in_hunk {
+    } else if ($line | str starts-with "+") {
+      $mapping = ($mapping | insert ($new_line | into string) null)
+      $new_line += 1
+    } else if ($line | str starts-with "-") {
+      $old_line += 1
+    } else if ($line | str starts-with " ") {
+      $mapping = ($mapping | insert ($new_line | into string) $old_line)
+      $old_line += 1
+      $new_line += 1
+    }
+  }
+  $mapping
+}
+
+# Your notes and todos always; Claude's findings only once resolved as a fix
+# or open question. Threads stay private.
+def is-published [note: record] {
+  if ($note.author? | default "") != claude { return true }
+  ($note.outcome | default "") =~ '^(fix|open question)(:|$)'
+}
+
+# Claude's severity label and finding id (e.g. "A1:", "A1 cross-language:")
+# point into the pre-review report, which the author never sees.
+def publish-body [note: record] {
+  let note_text = if ($note.author? | default "") == claude {
+    $note.note | str replace --regex '^\[[^\]]+\]\s*' ""
+    | str replace --regex '^[A-Z]\d+(\s+[\w-]+)?:\s*' ""
+  } else { $note.note }
+  let text = if ($note.kind? | default discuss) == todo {
+    $"**Todo:** ($note_text)"
+  } else { $note_text }
+  if ($note.outcome | is-empty) { $text } else {
+    $"($text)\n\n**Outcome:** ($note.outcome)"
+  }
+}
+
+# Plan what publish posts: one entry per note, inline where the line is part
+# of the MR diff, a plain comment with file:line otherwise.
+def publish-plan [mr: record] {
+  let refs = $mr.diff_refs
+  load-notes | where {|note| is-published $note } | each {|note|
+    let content = (
+      do { ^git show $"($refs.head_sha):($note.file)" } | complete
+    )
+    let line = if $content.exit_code == 0 {
+      locate ($content.stdout | lines) ($note.code | lines) $note.start
+    } else { null }
+    let in_diff = if $line == null { {} } else {
+      diff-lines $refs.start_sha $refs.head_sha $note.file
+    }
+    let body = (publish-body $note)
+    if $line != null and ($line | into string) in $in_diff {
+      {
+        key: $"note-($note.id)", kind: inline, file: $note.file,
+        line: $line, old_line: ($in_diff | get ($line | into string)),
+        body: $body
+      }
+    } else {
+      let shown = ($line | default $note.start)
+      {
+        key: $"note-($note.id)", kind: comment, file: $note.file,
+        line: $shown, old_line: null,
+        body: $"`($note.file):($shown)`\n\n($body)"
+      }
+    }
+  }
+}
+
+def post [mr: record, entry: record] {
+  let base = $"projects/($mr.project_id)/merge_requests/($mr.iid)"
+  let response = if $entry.kind == inline {
+    let refs = $mr.diff_refs
+    let position = {
+      position_type: text
+      base_sha: $refs.base_sha
+      start_sha: $refs.start_sha
+      head_sha: $refs.head_sha
+      old_path: $entry.file
+      new_path: $entry.file
+      new_line: $entry.line
+    }
+    let position = if $entry.old_line == null { $position } else {
+      $position | insert old_line $entry.old_line
+    }
+    # glab >= 1.133 rejects bracketed field names in a JSON body.
+    ({body: $entry.body, position: $position} | to json
+      | ^glab api --method POST $"($base)/discussions" --input -)
+  } else if $entry.file != null {
+    ({body: $entry.body} | to json
+      | ^glab api --method POST $"($base)/discussions" --input -)
+  } else {
+    ^glab api --method POST $"($base)/notes" --raw-field $"body=($entry.body)"
+  }
+  $response | from json | get id
+}
+
+# Post the notes and the verdict to the branch's merge request. Already
+# posted entries are skipped. --dry-run only prints what would be posted.
+def "main publish" [
+  --dry-run
+  --mr: string  # MR id or branch; default: the current branch
+] {
+  let verdict_path = ((review-dir) | path join verdict.md)
+  if not ($verdict_path | path exists) {
+    error make { msg: "no verdict yet, run finish first" }
+  }
+  let target = ($mr | default (^git rev-parse --abbrev-ref HEAD | str trim))
+  let merge_request = (^glab mr view $target --output json | from json)
+  let published_path = ((review-dir) | path join published.json)
+  let published = if ($published_path | path exists) {
+    open $published_path
+  } else { {} }
+  let verdict = {
+    key: verdict, kind: comment, file: null, line: null, old_line: null,
+    body: $"**Review verdict**\n\n(open --raw $verdict_path)"
+  }
+  let pending = (
+    publish-plan $merge_request | append $verdict
+    | where {|entry| $entry.key not-in $published }
+  )
+  print $"merge request !($merge_request.iid): ($merge_request.web_url)"
+  if $dry_run {
+    for entry in $pending {
+      let location = if $entry.file == null { "" } else {
+        $" ($entry.file):($entry.line)"
+      }
+      print $"--- ($entry.kind)($location)\n($entry.body)"
+    }
+    let skipped = ($published | columns | length)
+    print $"($pending | length) to post, ($skipped) already posted"
+    return
+  }
+  mut done = $published
+  for entry in $pending {
+    $done = ($done | insert $entry.key (post $merge_request $entry))
+    $done | to json | save --force $published_path
+  }
+  print $"posted ($pending | length)"
+}
+
+def main [] { help main }

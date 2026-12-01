@@ -1,40 +1,26 @@
 #!/bin/bash
+set -euo pipefail
 
-# when problems with booting from usb stick, hit <tab> when the type of installation can be choosen and set "vga=normal".
+# When booting from the USB stick fails, hit <tab> at the installation type prompt and set "vga=normal".
 
-sudo pacman -Sy
-sudo pacman -S --noconfirm git
-sudo pacman -S --noconfirm cmake
-sudo pacman -S --noconfirm gcc
-sudo pacman -S --noconfirm python
-sudo pacman -S --noconfirm python-numpy
-sudo pacman -S --noconfirm python-scipy
-sudo pacman -S --noconfirm python-matplotlib
-sudo pacman -S --noconfirm boost
-sudo pacman -S --noconfirm openmp
-sudo pacman -S --noconfirm python-cvxopt
-sudo pacman -S --noconfirm python-yaml
-sudo pacman -S --noconfirm fftw
-sudo pacman -S --noconfirm eigen
-sudo pacman -S --noconfirm nvim
+dotfiles="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+sudo pacman -Syu --needed --noconfirm \
+    git cmake gcc make python python-numpy python-scipy python-matplotlib python-yaml python-cvxopt \
+    boost openmp fftw eigen \
+    xorg-server xorg-xinit xorg-xrdb xterm i3-wm i3lock xss-lock dex rofi polybar \
+    network-manager-applet libpulse libnotify xdotool ttf-jetbrains-mono-nerd \
+    neovim ripgrep nushell glab fzf bash-completion ranger glances
 
 cd ~
-mv Desktop desktop
-mv Documents documents
-mv Downloads downloads
-mv Music music
-mv Pictures pictures
-mv Public public
-mv Templates templates
-mv Videos videos
+for pair in Desktop:desktop Documents:documents Downloads:downloads Pictures:pictures Videos:videos; do
+    from="${pair%%:*}"
+    to="${pair##*:}"
+    [ -d "$from" ] && [ ! -e "$to" ] && mv "$from" "$to"
+done
 
-cp ~/dev/dotfiles/.config/user-dirs.dirs ~/.config/user-dirs.dirs
-
-cd ~/dev/dotfiles
-cp .bashrc .bash_aliases .vimrc ~
-
-mkdir ~/.i3
-cp .i3/config ~/.i3/config
-cp .i3/i3status.conf ~/.i3/i3status.conf
-
-echo 'export EDITOR=vim' >> ~/.bashrc
+cd "$dotfiles"
+git ls-files | grep -v '^bootstrap\.sh$' | while read -r file; do
+    mkdir -p "$HOME/$(dirname "$file")"
+    ln -sfn "$dotfiles/$file" "$HOME/$file"
+done

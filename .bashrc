@@ -19,8 +19,8 @@ export LESS_TERMCAP_us=$'\e[01;32m'
 
 # ensure ~/bin is on the path
 [[ $PATH =~ ~/bin ]] || PATH=~/bin:$PATH
+[[ $PATH =~ ~/.local/bin ]] || PATH=~/.local/bin:$PATH
 
-set -o vi
 set -o notify
 
 shopt -s direxpand
@@ -45,9 +45,9 @@ PS1='[\u@\h \W]\$ '
 # export PROMPT_USERFMT='\u\[\e[0m\]@\[\e[31m\]\h '
 
 # source shell configs
-for f in "$HOME/.bash/"*?.bash; do
-    . "$f"
-done
+#for f in "$HOME/.bash/"*?.bash; do
+#    . "$f"
+#done
 
 alias ..='cd ..'
 alias ...='cd ../..'
@@ -70,6 +70,7 @@ alias :wq='exit'
 alias po='pdfopen'
 alias pdfopen='pdfopen --viewer evince'
 
+
 if [ -x /usr/bin/dircolors ]; then
     test -r ~/.dircolors && eval "$(dircolors -b ~/.dircolors)" || eval "$(dircolors -b)"
     alias ls='ls --color=auto'
@@ -78,5 +79,13 @@ if [ -x /usr/bin/dircolors ]; then
     alias egrep='egrep -n --color=auto'
 fi
 
+[ -r /usr/share/bash-completion/bash_completion ] && . /usr/share/bash-completion/bash_completion
+
+source /usr/share/fzf/key-bindings.bash
+source /usr/share/fzf/completion.bash
+
 PROMPT_COMMAND='pwd > "/tmp/whereami"'
 export EDITOR=nvim
+
+# opencode
+export PATH=/home/kai/.opencode/bin:/home/kai/.cargo/bin:$PATH

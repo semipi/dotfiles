@@ -36,7 +36,9 @@ rofi.kb-cancel: Escape,Alt+F1
 ! xterm
 xterm*termName: xterm-256color
 xterm*font: monospace
-xterm*faceName: monospace:size=11
+! xterm*faceName: monospace:size=11
+xterm*faceName: JetBrainsMono Nerd Font Mono
+xterm*faceSize: 10
 xterm*loginShell: true
 xterm*vt100*geometry: 90x34
 xterm*saveLines: 2000
