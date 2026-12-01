@@ -9,7 +9,7 @@ sudo pacman -Syu --needed --noconfirm \
     git cmake gcc make python python-numpy python-scipy python-matplotlib python-yaml python-cvxopt \
     boost openmp fftw eigen \
     xorg-server xorg-xinit xorg-xrdb xterm i3-wm i3lock xss-lock dex rofi polybar \
-    network-manager-applet libpulse libnotify xdotool ttf-jetbrains-mono-nerd \
+    network-manager-applet libpulse libnotify dunst jq xdotool ttf-jetbrains-mono-nerd adwaita-fonts \
     neovim ripgrep nushell glab fzf bash-completion ranger glances
 
 cd ~

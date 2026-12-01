@@ -70,6 +70,8 @@ alias :wq='exit'
 alias po='pdfopen'
 alias pdfopen='pdfopen --viewer evince'
 
+# machine-specific aliases and paths, not in the dotfiles
+[ -r ~/.bashrc.local ] && . ~/.bashrc.local
 
 if [ -x /usr/bin/dircolors ]; then
     test -r ~/.dircolors && eval "$(dircolors -b ~/.dircolors)" || eval "$(dircolors -b)"

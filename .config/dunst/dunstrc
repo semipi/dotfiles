@@ -1,0 +1,98 @@
+# Dunst styled like the desktop: polybar colors (#1c2023, accents #a2d1ec / #bf616a),
+# square corners and 2px frames like the i3 borders, monospace like the bar.
+# Old config on the ArchLabs computer: ~/.config/dunst/dunstrc.2020.bak
+
+[global]
+    follow = keyboard
+
+    # top right, just below polybar (24px + 1px border) with the i3 gap
+    origin = top-right
+    offset = (12, 34)
+    width = (280, 420)
+    height = (0, 180)
+    notification_limit = 5
+    gap_size = 6
+
+    frame_width = 2
+    frame_color = "#919ba0"
+    corner_radius = 0
+    separator_height = 2
+    separator_color = frame
+    padding = 10
+    horizontal_padding = 14
+
+    font = monospace 10
+    line_height = 2
+    markup = full
+    format = "<span foreground='#919ba0' size='small'>%a</span>\n<b>%s</b>\n%b"
+    alignment = left
+    vertical_alignment = center
+    ellipsize = middle
+    ignore_newline = no
+    word_wrap = yes
+    show_age_threshold = 60
+    stack_duplicates = true
+    hide_duplicate_count = false
+    show_indicators = no
+    indicate_hidden = yes
+    sort = yes
+    idle_threshold = 120
+
+    progress_bar = true
+    progress_bar_frame_width = 0
+    progress_bar_corner_radius = 0
+    highlight = "#a2d1ec"
+
+    icon_position = off
+
+    sticky_history = yes
+    history_length = 50
+    dmenu = /usr/bin/rofi -dmenu -p dunst
+    browser = /usr/bin/xdg-open
+    always_run_script = true
+    title = Dunst
+    class = Dunst
+
+    # left click runs the default action (Claude: jump to the window), right click dismisses
+    mouse_left_click = do_action, close_current
+    mouse_middle_click = close_all
+    mouse_right_click = close_current
+
+[urgency_low]
+    background = "#1c2023"
+    foreground = "#919ba0"
+    frame_color = "#373b41"
+    timeout = 4
+
+[urgency_normal]
+    background = "#1c2023"
+    foreground = "#e1e1e1"
+    frame_color = "#a2d1ec"
+    timeout = 6
+
+[urgency_critical]
+    background = "#1c2023"
+    foreground = "#e1e1e1"
+    frame_color = "#bf616a"
+    highlight = "#bf616a"
+    timeout = 0
+
+# Claude sessions, same symbols and colors as the polybar module
+[claude_waiting]
+    category = claude.waiting
+    frame_color = "#bf616a"
+    format = "<span font='Adwaita Mono 12' foreground='#bf616a'>⏸</span>  <b>%s</b>\n<span foreground='#919ba0'>%b</span>"
+    timeout = 20
+
+[claude_done]
+    category = claude.done
+    frame_color = "#a2d1ec"
+    format = "<span font='Adwaita Mono 12' foreground='#a2d1ec'>●</span>  <b>%s</b>\n<span foreground='#919ba0'>%b</span>"
+    timeout = 8
+
+# Mattermost in the bar's purple; clicking opens the message
+[mattermost]
+    appname = "Mattermost*"
+    frame_color = "#b48ead"
+    format = "<span foreground='#b48ead' size='small'>Mattermost</span>\n<b>%s</b>\n%b"
+    timeout = 10

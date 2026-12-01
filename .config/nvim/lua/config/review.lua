@@ -539,7 +539,11 @@ local function open_claude()
   claude.buffer = vim.api.nvim_create_buf(true, false)
   vim.api.nvim_win_set_buf(0, claude.buffer)
   claude.job = vim.fn.jobstart({ 'claude', '/review' }, { term = true, cwd = start_directory })
-  vim.keymap.set('t', '<C-w>', '<C-\\><C-n><C-w>', { buffer = claude.buffer })
+  -- Window switching as in any other window; Ctrl-W alone still reaches
+  -- Claude after 'timeoutlen'.
+  for _, direction in ipairs { 'h', 'j', 'k', 'l' } do
+    vim.keymap.set('t', '<C-w>' .. direction, '<C-\\><C-n><C-w>' .. direction, { buffer = claude.buffer })
+  end
   vim.api.nvim_create_autocmd('BufEnter', { buffer = claude.buffer, command = 'startinsert' })
   vim.cmd.startinsert()
 end

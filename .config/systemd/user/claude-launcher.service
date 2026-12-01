@@ -1,0 +1,9 @@
+[Unit]
+Description=Claude Remote Control launcher for worktree sessions
+
+[Service]
+ExecStart=/home/kai/.local/bin/worktree launcher
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

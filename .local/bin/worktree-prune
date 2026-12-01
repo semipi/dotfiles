@@ -1,0 +1,95 @@
+#!/usr/bin/env nu
+
+# The repository the worktrees belong to: the path in ~/.config/worktree/repo (kept out of
+# the dotfiles). Its worktrees live next to it in <repository>-worktrees.
+def repo-path [] {
+  let file = ($env.HOME | path join ".config" "worktree" "repo")
+  if not ($file | path exists) {
+    ^notify-send -a worktree "Worktree" $"($file) is missing, put the repository path in it"
+    error make --unspanned { msg: $"($file) is missing, put the repository path in it" }
+  }
+  open --raw $file | str trim | path expand
+}
+
+# Worktrees under `base`, each with the facts that decide whether removing it loses anything.
+# Returns records of name, path, branch, files (uncommitted, untracked or gitignored plans) and group.
+def classify [repo: string, base: string] {
+  let merged = (^git -C $repo branch --merged master --format "%(refname:short)" | lines)
+  let open = (^i3-msg -t get_workspaces | from json | get name)
+  ^git -C $repo worktree list --porcelain
+  | split row "\n\n"
+  | where {|block| $block | str trim | is-not-empty }
+  | each {|block|
+      let fields = ($block | str trim | lines)
+      let path = ($fields | first | str substring 9..)
+      let branch = ($fields | where {|l| $l | str starts-with "branch refs/heads/" } | get 0? | default "" | str substring 18..)
+      {path: $path, branch: $branch}
+    }
+  | where {|w| ($w.path | path dirname) == $base }
+  | each {|w|
+      let name = ($w.path | path basename)
+      let plans = ($w.path | path join "build" "plans")
+      let plan_files = if ($plans | path exists) { glob ($plans | path join "**" "*") --no-dir | length } else { 0 }
+      let files = (^git -C $w.path status --porcelain | lines | length) + $plan_files
+      let is_merged = ($w.branch in $merged)
+      let is_open = ($name in $open)
+      let group = if not $is_merged {
+        "unmerged"
+      } else if $files > 0 {
+        "merged, leftover files"
+      } else if $is_open {
+        "merged, workspace open"
+      } else {
+        "removable"
+      }
+      {name: $name, path: $w.path, branch: $w.branch, files: $files, group: $group}
+    }
+}
+
+# Directories under `base` that git does not know as a worktree.
+def stray-directories [base: string, worktrees: list] {
+  ls $base | where type == dir | get name | where {|p| $p not-in ($worktrees | get path) } | each {|p| $p | path basename }
+}
+
+# Asks which of the removable worktrees to remove.
+# Returns the chosen records; empty when the prompt is cancelled.
+def choose [removable: list] {
+  let all = $"remove all ($removable | length)"
+  let menu = ([$all "cancel" "── merged, clean ──"] ++ ($removable | get name) | str join (char newline))
+  let answer = ($menu | ^rofi -dmenu -i -p "prune worktrees" | complete | get stdout | str trim)
+  if $answer == $all { return $removable }
+  $removable | where name == $answer
+}
+
+# Removes the worktree and its local branch. Returns whether the worktree is gone.
+def remove [repo: string, worktree: record] {
+  # git refuses a worktree with initialised submodules unless forced; classify already proved it clean.
+  if (^git -C $repo worktree remove --force $worktree.path | complete | get exit_code) != 0 { return false }
+  ^git -C $repo branch -d $worktree.branch | complete | ignore
+  true
+}
+
+# Removes worktrees whose branch is merged into master and that hold no uncommitted files.
+# --list: print the classification of every worktree and remove nothing.
+def main [--list] {
+  let repo = (repo-path)
+  let base = $"($repo)-worktrees"
+  let worktrees = (classify $repo $base)
+  let strays = (stray-directories $base $worktrees)
+
+  if $list {
+    print ($worktrees | select name group files | sort-by group name)
+    if ($strays | is-not-empty) { print $"not a worktree: ($strays | str join ', ')" }
+    return
+  }
+
+  let removable = ($worktrees | where group == "removable")
+  let chosen = if ($removable | is-empty) { [] } else { choose $removable }
+  let removed = ($chosen | where {|w| remove $repo $w } | length)
+  ^git -C $repo worktree prune
+
+  let merged_kept = ($worktrees | where group != "unmerged" | length) - $removed
+  let unmerged = ($worktrees | where group == "unmerged" | length)
+  let stray_note = if ($strays | is-empty) { "" } else { $" · ($strays | length) not a worktree" }
+  ^notify-send -a worktree "Worktree prune" $"removed ($removed) · ($merged_kept) merged kept · ($unmerged) unmerged($stray_note)"
+}

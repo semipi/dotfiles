@@ -1,0 +1,13 @@
+{
+    "layout": "splith", "type": "con", "percent": 1.0,
+    "nodes": [
+        {
+            "layout": "splitv", "type": "con", "percent": 0.7,
+            "nodes": [
+                { "type": "con", "percent": 0.7, "swallows": [ { "class": "^NvimPane$" } ] },
+                { "type": "con", "percent": 0.3, "swallows": [ { "class": "^ShellPane$" } ] }
+            ]
+        },
+        { "type": "con", "percent": 0.3, "swallows": [ { "class": "^ClaudePane$" } ] }
+    ]
+}
